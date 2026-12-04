@@ -14,9 +14,16 @@ TARGET = daisyseed3libtest
 LIBDAISY_DIR     = libs/libDaisy
 SYSTEM_FILES_DIR = $(LIBDAISY_DIR)/core
 
-CPP_SOURCES = src/main.cpp
+CPP_SOURCES = src/main.cpp src/0_need_for_speed.cpp
 
 C_INCLUDES += -Isrc
+
+# Per-build defines, so a proof and its remedy are the same source built twice
+# rather than an edit in between. Run ./build.sh clean first, since changing
+# this does not by itself invalidate the objects. For example:
+#   ./build.sh clean && ./build.sh EXTRA_DEFS=-DFIX_SYSCFG_CLK=1
+EXTRA_DEFS ?=
+C_DEFS += $(EXTRA_DEFS)
 
 # APP_TYPE selects the linker script and the flash destination:
 #   BOOT_NONE   internal flash @ 0x08000000, core/STM32H750IB_flash.lds (default)
