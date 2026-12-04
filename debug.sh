@@ -10,7 +10,16 @@
 #   ./debug.sh                 attach to the running target and halt it.
 #                              Does not flash and does not reset.
 #   ./debug.sh --load          flash build/<target>.elf, reset, break at main.
+#   ./debug.sh --peek          dump debug/fault status WITHOUT halting, for
+#                              diagnosing a wedged board. See below.
 #   ./debug.sh -ex "bt"        any further args are passed through to gdb.
+#
+# --peek exists because halting is destructive to the evidence. Entering debug
+# state CLEARS DHCSR.S_LOCKUP, which is the one bit that separates a genuine
+# lockup wedge from an ordinary infinite loop -- and gdb halts the core as part
+# of attaching, so --peek deliberately does not involve gdb at all. It also
+# means the PC cannot be read from the core (core registers require debug
+# state), so the PC is sampled non-intrusively from DWT_PCSR instead.
 #
 # HAZARD -- PG3 is the BOOT0 RC network and doubles as the BOOT button input.
 # Do not use --load with the BOOT button held: the reset it issues would enter
@@ -26,15 +35,11 @@ GDB_PORT=3333
 LISTENING="127\.0\.0\.1:$GDB_PORT[[:space:]].*LISTENING"
 
 DO_LOAD=0
-if [ "${1-}" = "--load" ]; then
-    DO_LOAD=1
-    shift
-fi
-
-if [ ! -f "$ELF" ]; then
-    echo "debug.sh: $ELF not found. Run ./build.sh first." >&2
-    exit 1
-fi
+DO_PEEK=0
+case "${1-}" in
+    --load) DO_LOAD=1; shift ;;
+    --peek) DO_PEEK=1; shift ;;
+esac
 
 # openocd is a host-side, machine-local install under local/ (gitignored),
 # because it needs the real USB device.
@@ -46,6 +51,68 @@ if [ ${#OCD_DIRS[@]} -eq 0 ]; then
     exit 1
 fi
 OCD_HOME="${OCD_DIRS[0]%/}"
+
+if [ "$DO_PEEK" -eq 1 ]; then
+    # The ST-LINK is exclusive, so a running server would block this, and
+    # reusing that server would mean going through gdb, which halts.
+    if netstat -ano | grep -qE "$LISTENING"; then
+        echo "debug.sh: openocd is already running and holds the ST-LINK." >&2
+        echo "debug.sh: stop it first -- --peek needs its own connection." >&2
+        exit 1
+    fi
+
+    # No halt, no reset, no gdb anywhere in here. See the note at the top.
+    #
+    # CAVEAT, measured: openocd's own cortex_m poll detects lockup and HALTS the
+    # core to recover it, logging "clearing lockup after double fault" (the
+    # string is in the 0.12.0 binary). So on a genuinely locked-up board
+    # S_LOCKUP may read back 0 here -- and that LOG LINE is then the positive
+    # diagnosis, so do not filter openocd's output when capturing evidence.
+    # For an independent read that has no such recovery logic, cross-check with:
+    #   STM32_Programmer_CLI -c port=SWD mode=HOTPLUG -r32 0xE000EDF0 4
+    # mode=HOTPLUG matters: the default mode=UR resets, destroying the wedge.
+    #
+    # Deliberately no "poll" command below, for the same reason.
+    PEEK=(
+        -c "init"
+        -c "echo {}"
+        -c "echo {--- target state (core left RUNNING) ---}"
+        -c "targets"
+        -c "echo {}"
+        -c "echo {--- DHCSR / DCRSR / DCRDR / DEMCR @ 0xE000EDF0 ---}"
+        -c "echo {    DHCSR: S_LOCKUP=bit19  S_SLEEP=bit18  S_HALT=bit17}"
+        -c "mdw 0xE000EDF0 4"
+        -c "echo {}"
+        -c "echo {--- SHCSR CFSR HFSR DFSR MMFAR BFAR AFSR @ 0xE000ED24 ---}"
+        -c "echo {    HFSR: FORCED=bit30 VECTTBL=bit1}"
+        -c "echo {    CFSR: UFSR<<16 | BFSR<<8 | MMFSR}"
+        -c "mdw 0xE000ED24 7"
+        -c "echo {}"
+        -c "echo {--- ICSR @ 0xE000ED04 (VECTACTIVE = low 9 bits) ---}"
+        -c "mdw 0xE000ED04"
+        -c "echo {}"
+        -c "echo {--- DWT_PCSR x4: PC sampled while the core runs ---}"
+        -c "echo {    varying = executing; identical = stuck in a loop;}"
+        -c "echo {    0xFFFFFFFF = unavailable (core halted, or DWT disabled)}"
+        -c "mdw 0xE000101C"
+        -c "mdw 0xE000101C"
+        -c "mdw 0xE000101C"
+        -c "mdw 0xE000101C"
+        -c "echo {}"
+        -c "shutdown"
+    )
+
+    status=0
+    MSYS_NO_PATHCONV=1 "$OCD_HOME/bin/openocd.exe" \
+        -s "$OCD_HOME/openocd/scripts" -f debug/openocd.cfg "${PEEK[@]}" \
+        || status=$?
+    exit "$status"
+fi
+
+if [ ! -f "$ELF" ]; then
+    echo "debug.sh: $ELF not found. Run ./build.sh first." >&2
+    exit 1
+fi
 
 OCD_PID=
 cleanup() {
