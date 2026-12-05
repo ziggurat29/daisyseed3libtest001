@@ -14,7 +14,7 @@ TARGET = daisyseed3libtest
 LIBDAISY_DIR     = libs/libDaisy
 SYSTEM_FILES_DIR = $(LIBDAISY_DIR)/core
 
-CPP_SOURCES = src/main.cpp src/0_need_for_speed.cpp
+CPP_SOURCES = src/main.cpp src/t0_need_for_speed.cpp src/t1_qspi_wedgie.cpp
 
 C_INCLUDES += -Isrc
 
